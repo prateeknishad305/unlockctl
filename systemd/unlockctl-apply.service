@@ -1,0 +1,19 @@
+[Unit]
+Description=Apply the unlockctl performance profile
+Documentation=man:unlockctl(8)
+After=multi-user.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The profile can be overridden in /etc/default/unlockctl.
+Environment=UNLOCKCTL_PROFILE=gaming
+EnvironmentFile=-/etc/default/unlockctl
+ExecStart=@PREFIX@/bin/unlockctl unlock --profile $UNLOCKCTL_PROFILE
+ExecStop=@PREFIX@/bin/unlockctl restore
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

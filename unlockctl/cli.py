@@ -1,0 +1,196 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import List, Optional
+
+from . import __version__, profiles, restore, status, util
+from .context import Context
+from .state import Journal
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_PARTIAL = 2
+
+DEFAULT_STATE_DIR = "/var/lib/unlockctl"
+
+ICONS = {
+    "changed": "*",
+    "ok": "=",
+    "skipped": "-",
+    "unsupported": "?",
+    "error": "!",
+    "note": ".",
+}
+
+
+def _make_context(args) -> Context:
+    return Context(
+        root=args.root,
+        dry_run=args.dry_run,
+        journal=Journal(),
+        verbose=args.verbose,
+        allow_msr_write=args.allow_msr_write,
+    )
+
+
+def _print_actions(ctx: Context) -> None:
+    for action in ctx.actions:
+        print("  {0} {1}".format(ICONS.get(action["status"], " "), action["detail"]))
+
+
+def cmd_status(args) -> int:
+    ctx = _make_context(args)
+    report = status.collect(ctx)
+    if args.json:
+        print(json.dumps(report, indent=2, default=str))
+    else:
+        print(status.render(report))
+    return EXIT_OK
+
+
+def cmd_unlock(args) -> int:
+    ctx = _make_context(args)
+    profile = args.profile or "gaming"
+
+    print("unlockctl {0} - profile: {1}".format(__version__, profile))
+    if ctx.dry_run:
+        print("(dry run: nothing is written)")
+
+    errors = 0
+    for name, step in profiles.steps_for(profile):
+        print("")
+        print("[{0}]".format(name))
+        before = len(ctx.actions)
+        try:
+            step(ctx)
+        except Exception as exc:  # one broken step must not stop the others
+            ctx.error("{0}: {1}".format(name, exc))
+        for action in ctx.actions[before:]:
+            print("  {0} {1}".format(ICONS.get(action["status"], " "), action["detail"]))
+            if action["status"] == "error":
+                errors += 1
+
+    if ctx.dry_run:
+        print("")
+        print("(dry run: no changes were written)")
+        return EXIT_OK
+
+    if len(ctx.journal):
+        path = os.path.join(args.state_dir, "state.json")
+        if ctx.journal.save(path):
+            print("")
+            print(
+                "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
+                    len(ctx.journal), path
+                )
+            )
+
+    if errors:
+        print("")
+        print("{0} step(s) reported an error.".format(errors))
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+
+def cmd_restore(args) -> int:
+    ctx = _make_context(args)
+    path = args.journal or os.path.join(args.state_dir, "state.json")
+    journal = Journal.load(path)
+    if not len(journal):
+        print("nothing to restore: {0} is empty or missing".format(path))
+        return EXIT_OK
+    print("restoring {0} change(s) from {1}".format(len(journal), path))
+    if ctx.dry_run:
+        print("(dry run: nothing is written)")
+    count = restore.restore(ctx, journal)
+    print("restored {0} of {1} change(s)".format(count, len(journal)))
+    if count == len(journal) and not ctx.dry_run:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return EXIT_OK if count == len(journal) else EXIT_PARTIAL
+
+
+def cmd_profiles(args) -> int:
+    for name, entry in profiles.PROFILES.items():
+        print(name)
+        print("  {0}".format(entry["description"]))
+        for step_name, _ in entry["steps"]:
+            print("    - {0}".format(step_name))
+        if entry.get("needs_msr"):
+            print("    (needs --allow-msr-write)")
+        print("")
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="unlockctl",
+        description="Remove the performance caps NVIDIA, AMD and CPU firmware put on a machine.",
+    )
+    parser.add_argument("--version", action="version", version="unlockctl {0}".format(__version__))
+    parser.add_argument(
+        "--root", default="/", help="treat this directory as / (used by the test suite)"
+    )
+    parser.add_argument(
+        "--state-dir", default=DEFAULT_STATE_DIR, help="where the undo journal is kept"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="show what would change, change nothing"
+    )
+    parser.add_argument("--verbose", "-v", action="store_true", help="extra detail")
+    parser.add_argument(
+        "--allow-msr-write",
+        action="store_true",
+        help="permit raw MSR writes (needs root and msr.allow_writes=on)",
+    )
+    parser.add_argument("--json", action="store_true", help="machine readable output (status)")
+
+    sub = parser.add_subparsers(dest="command")
+
+    status_parser = sub.add_parser("status", help="show the current caps")
+    status_parser.add_argument("--json", action="store_true", help="machine readable output")
+    status_parser.set_defaults(func=cmd_status)
+
+    unlock = sub.add_parser("unlock", help="remove the caps")
+    unlock.add_argument(
+        "--profile", choices=sorted(profiles.PROFILES.keys()), help="preset to apply"
+    )
+    unlock.set_defaults(func=cmd_unlock)
+
+    restore_parser = sub.add_parser("restore", help="put the caps back")
+    restore_parser.add_argument("--journal", help="journal file to replay")
+    restore_parser.set_defaults(func=cmd_restore)
+
+    sub.add_parser("profiles", help="list the presets").set_defaults(func=cmd_profiles)
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return EXIT_OK
+    if args.command in ("unlock", "restore"):
+        try:
+            os.makedirs(args.state_dir, exist_ok=True)
+        except OSError as exc:
+            print("cannot create the state directory {0}: {1}".format(args.state_dir, exc))
+            return EXIT_ERROR
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        print("")
+        print("interrupted")
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())
