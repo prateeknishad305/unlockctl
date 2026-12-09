@@ -1,17 +1,23 @@
 """Profiles bundle the individual unlocks into named presets.
 
-"gaming"  - what a player wants: the card is not held at a low power
-            limit, the CPU is allowed to boost, no stale clock locks.
-"balanced"- the same idea but the CPU power limits are left alone, so
-            the machine stays quiet when it is idle.
-"max"     - everything, including the raw MSR paths and AMD overdrive.
+"gaming"      - what a player wants: the card is not held at a low power
+                limit, the CPU is allowed to boost, no stale clock locks.
+"balanced"    - the same idea but the CPU power limits are left alone, so
+                the machine stays quiet when it is idle.
+"ryzen-mobile"- for the thin and light AMD APUs (7020 / 7030 series and
+                friends). The long term SMU limit is raised to the burst
+                limit the vendor already allows, which is what stops a
+                15 W part from dropping back to base clock mid game.
+"max"         - everything, including raw MSR writes, the SMU limits and
+                AMD overdrive. This is the one that can actually heat
+                things up.
 """
 
 from __future__ import annotations
 
 from typing import Callable, Dict, List, Tuple
 
-from . import amdgpu, amd, cpufreq, intel, nvidia, util
+from . import amdgpu, amd, cpufreq, intel, nvidia, smu, util
 from .context import Context
 
 
@@ -66,6 +72,17 @@ def _amd_pstate(ctx: Context) -> bool:
     return amd.unlock_pstate_limit(ctx)
 
 
+def _smu_limits(ctx: Context) -> bool:
+    """Raise the long term SMU limit to the burst limit the vendor allows."""
+    if not _is_amd_cpu(ctx):
+        ctx.skip("smu: this is not an AMD CPU")
+        return False
+    if not smu.find_ryzenadj(ctx):
+        ctx.skip("smu: ryzenadj is not installed, skipping the SMU limits")
+        return False
+    return smu.apply(ctx)
+
+
 def _nvidia_caps(ctx: Context) -> bool:
     if not nvidia.available(ctx):
         ctx.skip("nvidia: no NVIDIA GPU on this machine")
@@ -103,8 +120,22 @@ PROFILES: Dict[str, Dict[str, object]] = {
             ("amdgpu-caps", _amdgpu_caps),
         ],
     },
+    "ryzen-mobile": {
+        "description": (
+            "For thin and light AMD APUs: the long term SMU limit goes up to the "
+            "burst limit the vendor already allows, so the boost is held instead "
+            "of dropping back to base clock."
+        ),
+        "needs_msr": False,
+        "steps": [
+            ("cpu-governor", _cpu_boost_settings),
+            ("amd-cpb", _amd_cpb),
+            ("smu-power-limits", _smu_limits),
+            ("amdgpu-caps", _amdgpu_caps),
+        ],
+    },
     "max": {
-        "description": "Everything, including raw MSR writes and AMD overdrive. Highest risk.",
+        "description": "Everything, including raw MSR writes, the SMU limits and AMD overdrive.",
         "needs_msr": True,
         "steps": [
             ("cpu-governor", _cpu_boost_settings),
@@ -112,6 +143,7 @@ PROFILES: Dict[str, Dict[str, object]] = {
             ("intel-turbo", _intel_turbo),
             ("amd-cpb", _amd_cpb),
             ("amd-pstate-limit", _amd_pstate),
+            ("smu-power-limits", _smu_limits),
             ("nvidia-caps", _nvidia_caps),
             ("amdgpu-caps", _amdgpu_caps),
             ("amdgpu-overdrive", _amdgpu_overdrive),

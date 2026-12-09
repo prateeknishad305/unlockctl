@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import List
 
-from . import amdgpu, amd, cpufreq, intel, nvidia, util
+from . import amdgpu, amd, cpufreq, intel, nvidia, smu, util
 from .context import Context
 
 
@@ -37,6 +37,7 @@ def collect(ctx: Context) -> dict:
         report["cpu"]["turbo"] = intel.read_turbo(ctx)
     elif "authenticamd" in vendor:
         report["cpu"]["amd"] = amd.read_state(ctx)
+        report["cpu"]["smu"] = smu.read_state(ctx)
 
     if nvidia.available(ctx):
         report["nvidia"] = nvidia.query_gpus(ctx)
@@ -94,6 +95,8 @@ def render(report: dict) -> str:
         )
         lines.append("  pstate     : {0}".format(amd_state.get("current_pstate")))
 
+    _render_smu(lines, cpu.get("smu") or {})
+
     gpus = report.get("nvidia") or []
     if gpus:
         lines.append("")
@@ -150,3 +153,52 @@ def render(report: dict) -> str:
             )
 
     return "\n".join(lines)
+
+
+def _render_smu(lines: List[str], state: dict) -> None:
+    """The SMU power ladder, which is what actually caps a mobile APU."""
+    if not state or state.get("error"):
+        if state and state.get("error"):
+            lines.append("  SMU         : not available ({0})".format(state["error"]))
+        return
+
+    lines.append(
+        "  SMU         : {0} family, ryzenadj {1}".format(
+            state.get("cpu_family", "?"), state.get("version", "?")
+        )
+    )
+    limits = state.get("limits") or {}
+    labels = {
+        "stapm-limit": "STAPM (long term)",
+        "slow-limit": "PPT slow (average)",
+        "fast-limit": "PPT fast (burst)",
+        "vrm-current": "TDC VDD",
+        "vrmsoc-current": "TDC SoC",
+        "vrmmax-current": "EDC VDD",
+        "vrmsocmax-current": "EDC SoC",
+        "tctl-temp": "Tctl limit",
+    }
+    for param, label in labels.items():
+        if param not in limits:
+            continue
+        value = limits[param]
+        if param.endswith("-temp"):
+            shown = _fmt(value, " C", 0)
+        elif "current" in param:
+            shown = _fmt(value, " A", 1)
+        else:
+            shown = _fmt(value, " W", 2)
+        lines.append("    {0:<18}: {1}".format(label, shown))
+
+    fast = limits.get("fast-limit")
+    stapm = limits.get("stapm-limit")
+    if fast and stapm and stapm < fast:
+        lines.append(
+            "    note          : the long term limit is {0:.2f} W below the burst limit, "
+            "so the chip drops back after a second".format(fast - stapm)
+        )
+    if not state.get("smu_module"):
+        lines.append(
+            "    note          : the ryzen_smu kernel module is not loaded, "
+            "ryzenadj falls back to /dev/mem"
+        )

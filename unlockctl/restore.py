@@ -96,12 +96,39 @@ def _restore_amdgpu_od(ctx: Context, entry: dict) -> bool:
     return True
 
 
+def _restore_smu(ctx: Context, entry: dict) -> bool:
+    """Put an SMU limit back the way the firmware had it."""
+    from . import smu
+
+    param = entry.get("parameter")
+    old = entry.get("old")
+    if not param or old is None:
+        return False
+    binary = smu.find_ryzenadj(ctx)
+    if not binary:
+        ctx.error("smu: ryzenadj is not installed, cannot restore {0}".format(param))
+        return False
+    value = smu._cli_value(param, old)
+    if ctx.dry_run:
+        ctx.note("would restore {0} = {1}".format(param, value))
+        return True
+    rc, out, err = ctx.run([binary, "--{0}={1}".format(param, value)])
+    if rc != 0:
+        ctx.error(
+            "smu: restoring {0} failed: {1}".format(param, (err or out).strip())
+        )
+        return False
+    ctx.changed("smu: {0} restored to {1}".format(param, old))
+    return True
+
+
 HANDLERS = {
     "file": _restore_file,
     "msr": _restore_msr,
     "nvidia_power_limit": _restore_nvidia_power_limit,
     "nvidia_command": _restore_nvidia_command,
     "amdgpu_od": _restore_amdgpu_od,
+    "smu": _restore_smu,
 }
 
 

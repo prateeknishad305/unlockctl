@@ -8,7 +8,7 @@ import os
 import sys
 from typing import List, Optional
 
-from . import __version__, profiles, restore, status, util
+from . import __version__, profiles, restore, smu, status, util
 from .context import Context
 from .state import Journal
 
@@ -70,6 +70,35 @@ def cmd_unlock(args) -> int:
             step(ctx)
         except Exception as exc:  # one broken step must not stop the others
             ctx.error("{0}: {1}".format(name, exc))
+        for action in ctx.actions[before:]:
+            print("  {0} {1}".format(ICONS.get(action["status"], " "), action["detail"]))
+            if action["status"] == "error":
+                errors += 1
+
+    if any(
+        value is not None
+        for value in (
+            args.ppt_watts,
+            args.tdc_amps,
+            args.edc_amps,
+            args.tctl_temp,
+            args.gfxclk_mhz,
+        )
+    ):
+        print("")
+        print("[smu-overrides]")
+        before = len(ctx.actions)
+        try:
+            smu.apply(
+                ctx,
+                ppt_watts=args.ppt_watts,
+                tdc_amps=args.tdc_amps,
+                edc_amps=args.edc_amps,
+                tctl_temp=args.tctl_temp,
+                gfxclk_mhz=args.gfxclk_mhz,
+            )
+        except Exception as exc:
+            ctx.error("smu-overrides: {0}".format(exc))
         for action in ctx.actions[before:]:
             print("  {0} {1}".format(ICONS.get(action["status"], " "), action["detail"]))
             if action["status"] == "error":
@@ -161,6 +190,19 @@ def build_parser() -> argparse.ArgumentParser:
     unlock = sub.add_parser("unlock", help="remove the caps")
     unlock.add_argument(
         "--profile", choices=sorted(profiles.PROFILES.keys()), help="preset to apply"
+    )
+    unlock.add_argument(
+        "--ppt-watts", type=float, help="AMD SMU package power limit in watts"
+    )
+    unlock.add_argument(
+        "--tdc-amps", type=float, help="AMD SMU sustained current limit in amps"
+    )
+    unlock.add_argument(
+        "--edc-amps", type=float, help="AMD SMU peak current limit in amps"
+    )
+    unlock.add_argument("--tctl-temp", type=int, help="AMD SMU temperature limit in C")
+    unlock.add_argument(
+        "--gfxclk-mhz", type=int, help="AMD SMU maximum graphics clock in MHz"
     )
     unlock.set_defaults(func=cmd_unlock)
 
