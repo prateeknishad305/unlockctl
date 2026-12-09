@@ -8,7 +8,7 @@ import os
 import sys
 from typing import List, Optional
 
-from . import __version__, cores, profiles, restore, smu, status, util
+from . import __version__, cores, platform, profiles, restore, smu, status, util
 from .context import Context
 from .state import Journal
 
@@ -36,6 +36,7 @@ def _make_context(args) -> Context:
         verbose=args.verbose,
         allow_msr_write=args.allow_msr_write,
         allow_smn_write=args.allow_smn_write,
+        platform_name=getattr(args, "platform", platform.AUTO),
     )
 
 
@@ -63,7 +64,7 @@ def cmd_unlock(args) -> int:
         print("(dry run: nothing is written)")
 
     errors = 0
-    for name, step in profiles.steps_for(profile):
+    for name, step in profiles.steps_for(profile, ctx.platform.name):
         print("")
         print("[{0}]".format(name))
         before = len(ctx.actions)
@@ -177,6 +178,11 @@ def cmd_cores(args) -> int:
 
     if command == "enable-offline":
         cores.enable_offline(ctx)
+    elif command == "recover":
+        register = int(args.mask_reg, 0) if getattr(args, "mask_reg", None) else None
+        result = cores.recover(ctx, register=register, force=getattr(args, "force", False))
+        print("")
+        print("recovery: {0}".format(cores.render_recovery(result)))
     elif command == "unlock-smn":
         register = int(args.mask_reg, 0)
         print("the core mask is read from SMN 0x{0:X}".format(register))
@@ -228,6 +234,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--verbose", "-v", action="store_true", help="extra detail")
     parser.add_argument(
+        "--platform",
+        choices=list(platform.NAMES),
+        default=platform.AUTO,
+        help="which platform to work as: auto, linux or windows",
+    )
+    parser.add_argument(
         "--allow-msr-write",
         action="store_true",
         help="permit raw MSR writes (needs root and msr.allow_writes=on)",
@@ -278,6 +290,20 @@ def build_parser() -> argparse.ArgumentParser:
     cores_sub.add_parser(
         "enable-offline", help="bring CPUs that were taken offline back online"
     ).set_defaults(func=cmd_cores)
+    recover_parser = cores_sub.add_parser(
+        "recover",
+        help="try every core restoration this machine supports",
+    )
+    recover_parser.add_argument(
+        "--mask-reg",
+        help="SMN address of the core presence mask, for example 0x5A870",
+    )
+    recover_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="write the mask even when it does not match the visible core count",
+    )
+    recover_parser.set_defaults(func=cmd_cores)
     smn_parser = cores_sub.add_parser(
         "unlock-smn", help="ask the SMU to release cores hidden behind a mask"
     )
@@ -305,7 +331,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.print_help()
         return EXIT_OK
     if args.command in ("unlock", "restore") or (
-        args.command == "cores" and getattr(args, "cores_command", None) == "enable-offline"
+        args.command == "cores"
+        and getattr(args, "cores_command", None) in ("enable-offline", "recover")
     ):
         try:
             os.makedirs(args.state_dir, exist_ok=True)
