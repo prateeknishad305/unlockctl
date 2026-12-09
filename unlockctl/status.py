@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import List
 
-from . import amdgpu, amd, cpufreq, intel, nvidia, smu, util
+from . import amdgpu, amd, cpufreq, intel, nvidia, smu, util, windows
 from .context import Context
 
 
@@ -22,28 +22,38 @@ def _fmt(value, unit: str = "", digits: int = 1) -> str:
 
 def collect(ctx: Context) -> dict:
     report = {
+        "platform": str(ctx.platform),
         "cpu": {
-            "model": util.cpu_model(ctx.root),
-            "vendor": util.cpu_vendor(ctx.root),
-            "cpufreq": cpufreq.read_state(ctx),
+            "model": None,
+            "vendor": None,
         },
         "nvidia": [],
         "amdgpu": [],
     }
 
+    if ctx.is_windows:
+        report["cpu"]["model"] = windows.cpu_model(ctx)
+        report["cpu"]["vendor"] = windows.cpu_vendor(ctx)
+        report["cpu"]["power_plan"] = windows.read_state(ctx)
+    else:
+        report["cpu"]["model"] = util.cpu_model(ctx.root)
+        report["cpu"]["vendor"] = util.cpu_vendor(ctx.root)
+        report["cpu"]["cpufreq"] = cpufreq.read_state(ctx)
+
     vendor = (report["cpu"]["vendor"] or "").lower()
-    if "genuineintel" in vendor:
+    if "genuineintel" in vendor and not ctx.is_windows:
         report["cpu"]["rapl"] = intel.read_limits(ctx)
         report["cpu"]["turbo"] = intel.read_turbo(ctx)
     elif "authenticamd" in vendor:
-        report["cpu"]["amd"] = amd.read_state(ctx)
+        report["cpu"]["amd"] = {} if ctx.is_windows else amd.read_state(ctx)
         report["cpu"]["smu"] = smu.read_state(ctx)
 
     if nvidia.available(ctx):
         report["nvidia"] = nvidia.query_gpus(ctx)
         report["nvidia_clocks"] = nvidia.clock_state(ctx)
 
-    report["amdgpu"] = amdgpu.read_state(ctx)
+    if not ctx.is_windows:
+        report["amdgpu"] = amdgpu.read_state(ctx)
     return report
 
 
@@ -51,8 +61,26 @@ def render(report: dict) -> str:
     lines: List[str] = []
     cpu = report.get("cpu") or {}
     lines.append("CPU")
+    if report.get("platform"):
+        lines.append("  platform   : {0}".format(report["platform"]))
     lines.append("  model      : {0}".format(cpu.get("model") or "unknown"))
     lines.append("  vendor     : {0}".format(cpu.get("vendor") or "unknown"))
+
+    plan = cpu.get("power_plan") or {}
+    if plan:
+        settings = plan.get("settings") or {}
+        lines.append("  power plan : {0}".format(plan.get("scheme") or "unknown"))
+        for alias, label in (
+            ("PERFEPP", "epp"),
+            ("PERFBOOSTMODE", "boost mode"),
+            ("PROCTHROTTLEMIN", "min state"),
+            ("PROCTHROTTLEMAX", "max state"),
+            ("CPMINCORES", "min unparked cores"),
+        ):
+            value = settings.get(alias)
+            if value is None:
+                continue
+            lines.append("    {0:<20}: {1}".format(label, value))
 
     freq = cpu.get("cpufreq") or {}
     lines.append(
