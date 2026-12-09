@@ -22,6 +22,7 @@ class Context:
         runner: Optional[Callable[[Sequence[str]], Tuple[int, str, str]]] = None,
         verbose: bool = False,
         allow_msr_write: bool = False,
+        allow_smn_write: bool = False,
     ) -> None:
         self.root = root
         self.dry_run = dry_run
@@ -29,6 +30,7 @@ class Context:
         self.runner = runner if runner is not None else util.run
         self.verbose = verbose
         self.allow_msr_write = allow_msr_write
+        self.allow_smn_write = allow_smn_write
         self.actions: list = []
 
     def run(self, cmd: Sequence[str]) -> Tuple[int, str, str]:

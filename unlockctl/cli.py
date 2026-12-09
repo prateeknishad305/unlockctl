@@ -8,7 +8,7 @@ import os
 import sys
 from typing import List, Optional
 
-from . import __version__, profiles, restore, smu, status, util
+from . import __version__, cores, profiles, restore, smu, status, util
 from .context import Context
 from .state import Journal
 
@@ -35,6 +35,7 @@ def _make_context(args) -> Context:
         journal=Journal(),
         verbose=args.verbose,
         allow_msr_write=args.allow_msr_write,
+        allow_smn_write=args.allow_smn_write,
     )
 
 
@@ -158,6 +159,58 @@ def cmd_profiles(args) -> int:
     return EXIT_OK
 
 
+def cmd_cores(args) -> int:
+    ctx = _make_context(args)
+    command = getattr(args, "cores_command", None) or "status"
+
+    if command == "status":
+        report = cores.audit(cores.read_topology(ctx))
+        if args.json:
+            print(json.dumps(report, indent=2, default=str))
+        else:
+            print(cores.render(report))
+        return EXIT_OK
+
+    print("unlockctl {0} - cores: {1}".format(__version__, command))
+    if ctx.dry_run:
+        print("(dry run: nothing is written)")
+
+    if command == "enable-offline":
+        cores.enable_offline(ctx)
+    elif command == "unlock-smn":
+        register = int(args.mask_reg, 0)
+        print("the core mask is read from SMN 0x{0:X}".format(register))
+        print("this write is volatile: a power cycle puts the factory mask back")
+        cores.unlock_cores_via_smn(ctx, register, force=args.force)
+    else:
+        print("unknown cores command: {0}".format(command))
+        return EXIT_ERROR
+
+    _print_actions(ctx)
+
+    if ctx.dry_run:
+        print("")
+        print("(dry run: no changes were written)")
+        return EXIT_OK
+
+    if len(ctx.journal):
+        path = os.path.join(args.state_dir, "state.json")
+        if ctx.journal.save(path):
+            print("")
+            print(
+                "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
+                    len(ctx.journal), path
+                )
+            )
+
+    errors = sum(1 for action in ctx.actions if action["status"] == "error")
+    if errors:
+        print("")
+        print("{0} step(s) reported an error.".format(errors))
+        return EXIT_PARTIAL
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="unlockctl",
@@ -178,6 +231,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-msr-write",
         action="store_true",
         help="permit raw MSR writes (needs root and msr.allow_writes=on)",
+    )
+    parser.add_argument(
+        "--allow-smn-write",
+        action="store_true",
+        help="permit SMU/SMN writes (needs root; used by 'cores unlock-smn')",
     )
     parser.add_argument("--json", action="store_true", help="machine readable output (status)")
 
@@ -210,6 +268,32 @@ def build_parser() -> argparse.ArgumentParser:
     restore_parser.add_argument("--journal", help="journal file to replay")
     restore_parser.set_defaults(func=cmd_restore)
 
+    cores_parser = sub.add_parser(
+        "cores", help="audit the CPU cores and bring back the ones that can come back"
+    )
+    cores_sub = cores_parser.add_subparsers(dest="cores_command")
+    cores_sub.add_parser(
+        "status", help="show the core topology and what is missing"
+    ).set_defaults(func=cmd_cores)
+    cores_sub.add_parser(
+        "enable-offline", help="bring CPUs that were taken offline back online"
+    ).set_defaults(func=cmd_cores)
+    smn_parser = cores_sub.add_parser(
+        "unlock-smn", help="ask the SMU to release cores hidden behind a mask"
+    )
+    smn_parser.add_argument(
+        "--mask-reg",
+        required=True,
+        help="SMN address of the core presence mask, for example 0x5A870",
+    )
+    smn_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="write the mask even when it does not match the visible core count",
+    )
+    smn_parser.set_defaults(func=cmd_cores)
+    cores_parser.set_defaults(func=cmd_cores)
+
     sub.add_parser("profiles", help="list the presets").set_defaults(func=cmd_profiles)
     return parser
 
@@ -220,7 +304,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not getattr(args, "func", None):
         parser.print_help()
         return EXIT_OK
-    if args.command in ("unlock", "restore"):
+    if args.command in ("unlock", "restore") or (
+        args.command == "cores" and getattr(args, "cores_command", None) == "enable-offline"
+    ):
         try:
             os.makedirs(args.state_dir, exist_ok=True)
         except OSError as exc:

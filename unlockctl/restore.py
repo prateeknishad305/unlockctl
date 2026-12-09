@@ -122,6 +122,21 @@ def _restore_smu(ctx: Context, entry: dict) -> bool:
     return True
 
 
+def _restore_smn_core_mask(ctx: Context, entry: dict) -> bool:
+    """The SMU core mask lives in volatile registers."""
+    register = entry.get("register")
+    old = entry.get("old")
+    if register is None or old is None:
+        return False
+    ctx.note(
+        "cores: the core mask at 0x{0:X} was 0x{1:08X} - the SMU keeps that in "
+        "volatile registers, so a power cycle puts the factory value back".format(
+            register, old
+        )
+    )
+    return True
+
+
 HANDLERS = {
     "file": _restore_file,
     "msr": _restore_msr,
@@ -129,6 +144,7 @@ HANDLERS = {
     "nvidia_command": _restore_nvidia_command,
     "amdgpu_od": _restore_amdgpu_od,
     "smu": _restore_smu,
+    "smn_core_mask": _restore_smn_core_mask,
 }
 
 

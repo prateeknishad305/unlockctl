@@ -25,6 +25,8 @@ actually runs.
 | AMD core performance boost | MSR 0xC0010015 bit 25 | clears `CpbDis› |
 | AMD P-state limit | MSR 0xC0010061 | allows P0 again |
 | Governor / EPP / boost | cpufreq sysfs | sets `performance› and EPP `performance› |
+| Offline CPUs | `/sys/devices/system/cpu/cpuN/online› | brings them back online |
+| Cores hidden behind an SMU mask | SMN / SMU mailbox | asks the SMU to release them |
 
 Everything is journalled, so `unlockctl restore› puts the machine back the
 way it was. Every write is read back and verified; a change that does not
@@ -55,6 +57,31 @@ sudo unlockctl status                 # what is capped right now
 sudo unlockctl unlock --profile gaming
 sudo unlockctl unlock --profile gaming --dry-run
 sudo unlockctl restore                # put everything back
+›››
+
+## CPU cores
+
+"Dead core" is three different problems, and only one of them can be
+fixed from a running system:
+
+```sh
+sudo unlockctl cores status          # which kind of problem is this?
+sudo unlockctl cores enable-offline  # bring offline CPUs back online
+›››
+* **SMT switched off** - the core is fine, its second thread is hidden.
+  Fix it in the BIOS or in the kernel command line.
+* **A CPU was taken offline** - `enable-offline› writes the online bit
+  back and `unlockctl restore› puts it back.
+* **The core was never enumerated** - the vendor fused it off or the
+  part was down-cored. On the rare chip that keeps its cores behind a
+  writable SMU mask, `cores unlock-smn› can ask the SMU to release them.
+
+[docs/CORES.md](docs/CORES.md) has the details, the risks and how to
+find the mask address for your own chip. The chip simulator shows what
+the tool decides on a whole range of chips:
+
+```sh
+python3 -m unlockctl.simulate
 ›››
 
 Profiles:
@@ -99,6 +126,12 @@ sudo unlockctl unlock --profile max --allow-msr-write
 * **No new silicon.** A Ryzen 5 7520U has two Radeon 610M compute units
   and a Ryzen 3 7330U has six Vega ones. unlockctl removes the caps that
   hold the 7520U back; it cannot add compute units to it.
+* **No firmware patching.** A core that the vendor fused off cannot be
+  brought back by software, and the only route that could is patching
+  AGESA and reflashing the SPI chip. unlockctl does not flash anything.
+  The one exception is the rare chip that gates its cores behind a
+  writable SMU mask, and that path needs an explicit flag, an explicit
+  register address and a read back check.
 
 ## Safety
 
@@ -126,6 +159,9 @@ unlockctl/
 │   ├── intel.py       Intel CPU caps
 │   ├── amd.py         AMD CPU caps
 │   ├── smu.py         AMD SMU power limits, through RyzenAdj
+│   ├── cores.py       CPU core audit and core restoration
+│   ├── smn.py         SMN register access and the SMU mailbox
+│   ├── simulate.py    simulated chips for the core logic
 │   ├── cpufreq.py     governor, EPP, boost
 │   ├── msr.py         MSR access and bit layouts
 │   ├── restore.py     undo
@@ -143,6 +179,7 @@ The test suite runs against fake sysfs trees and a fake `nvidia-smi› and
 
 ```sh
 python3 -m unittest discover -s tests -t .
+python3 -m unlockctl.simulate      # the core logic against simulated chips
 ›››
 
 ## Sources
@@ -165,6 +202,13 @@ python3 -m unittest discover -s tests -t .
 * SMU power metric table and the RyzenAdj command line:
   <https://github.com/FlyGoat/RyzenAdj> and its options wiki.
 * The `ryzen_smu› kernel module: <https://github.com/amkillam/ryzen_smu>.
+* SMN access over the PCI index/data pair and the SMU mailbox: the AMD
+  Family 17h Programmers Reference.
+* The SMU core presence mask and message 0x98:
+  <https://github.com/rw-r-r-0644/bc250-core-unlock> and
+  <https://github.com/GabriWar/bc250-core-cu-unlock>.
+* Why a fused core cannot come back, from a BIOS dump analysis:
+  <https://github.com/DeDuplicate/AMD-BC-250_CPU-REASEARCH>.
 
 ## Licence
 

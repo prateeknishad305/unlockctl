@@ -51,12 +51,14 @@ def make_ctx(
     runner=None,
     dry_run: bool = False,
     allow_msr: bool = False,
+    allow_smn: bool = False,
 ) -> Context:
     return Context(
         root=root,
         dry_run=dry_run,
         runner=runner,
         allow_msr_write=allow_msr,
+        allow_smn_write=allow_smn,
     )
 
 

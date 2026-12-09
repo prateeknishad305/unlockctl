@@ -11,5 +11,5 @@ Every action is read-back verified and journalled, so "unlockctl restore"
 can put the machine back the way it was.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["__version__"]
