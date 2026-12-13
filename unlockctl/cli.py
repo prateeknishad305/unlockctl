@@ -10,7 +10,7 @@ from typing import List, Optional
 
 from . import __version__, cores, platform, profiles, restore, smu, status, util
 from .context import Context
-from .state import Journal
+from .state import Journal, JournalError
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -38,6 +38,32 @@ def _make_context(args) -> Context:
         allow_smn_write=args.allow_smn_write,
         platform_name=getattr(args, "platform", platform.AUTO),
     )
+
+
+def _save_journal(ctx: Context, args) -> bool:
+    """Save the undo journal. Say so loudly when that fails, because the changes are already applied."""
+    path = os.path.join(args.state_dir, "state.json")
+    if ctx.journal.save(path):
+        print("")
+        print(
+            "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
+                len(ctx.journal), path
+            )
+        )
+        return True
+    print("", file=sys.stderr)
+    print(
+        "ERROR: the changes above were applied but the undo journal could not be written to {0}: {1}".format(
+            path, ctx.journal.error or "unknown error"
+        ),
+        file=sys.stderr,
+    )
+    print(
+        "'unlockctl restore' will NOT be able to undo them. Save this record to undo them by hand:",
+        file=sys.stderr,
+    )
+    print(ctx.journal.to_json(), file=sys.stderr)
+    return False
 
 
 def _print_actions(ctx: Context) -> None:
@@ -111,27 +137,27 @@ def cmd_unlock(args) -> int:
         print("(dry run: no changes were written)")
         return EXIT_OK
 
+    saved = True
     if len(ctx.journal):
-        path = os.path.join(args.state_dir, "state.json")
-        if ctx.journal.save(path):
-            print("")
-            print(
-                "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
-                    len(ctx.journal), path
-                )
-            )
+        saved = _save_journal(ctx, args)
 
     if errors:
         print("")
         print("{0} step(s) reported an error.".format(errors))
-        return EXIT_PARTIAL
-    return EXIT_OK
+    if not saved:
+        return EXIT_ERROR
+    return EXIT_PARTIAL if errors else EXIT_OK
 
 
 def cmd_restore(args) -> int:
     ctx = _make_context(args)
     path = args.journal or os.path.join(args.state_dir, "state.json")
-    journal = Journal.load(path)
+    try:
+        journal = Journal.load(path)
+    except JournalError as exc:
+        print("ERROR: {0}".format(exc), file=sys.stderr)
+        print("The file was left untouched so it can be inspected or repaired.", file=sys.stderr)
+        return EXIT_ERROR
     if not len(journal):
         print("nothing to restore: {0} is empty or missing".format(path))
         return EXIT_OK
@@ -199,22 +225,17 @@ def cmd_cores(args) -> int:
         print("(dry run: no changes were written)")
         return EXIT_OK
 
+    saved = True
     if len(ctx.journal):
-        path = os.path.join(args.state_dir, "state.json")
-        if ctx.journal.save(path):
-            print("")
-            print(
-                "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
-                    len(ctx.journal), path
-                )
-            )
+        saved = _save_journal(ctx, args)
 
     errors = sum(1 for action in ctx.actions if action["status"] == "error")
     if errors:
         print("")
         print("{0} step(s) reported an error.".format(errors))
-        return EXIT_PARTIAL
-    return EXIT_OK
+    if not saved:
+        return EXIT_ERROR
+    return EXIT_PARTIAL if errors else EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:
