@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from typing import List, Optional
 
 from . import __version__, cores, platform, profiles, restore, smu, status, util
@@ -43,14 +44,29 @@ def _make_context(args) -> Context:
 def _save_journal(ctx: Context, args) -> bool:
     """Save the undo journal. Say so loudly when that fails, because the changes are already applied."""
     path = os.path.join(args.state_dir, "state.json")
-    if ctx.journal.save(path):
+    # Earlier runs may not have been undone yet. Keep their entries, oldest first,
+    # because restore replays in reverse and must end at the original values.
+    try:
+        earlier = Journal.load(path).entries
+    except JournalError as exc:
+        backup = "{0}.damaged-{1}".format(path, int(time.time()))
+        try:
+            os.replace(path, backup)
+            print("WARNING: {0}; moved it to {1}".format(exc, backup), file=sys.stderr)
+        except OSError:
+            print("WARNING: {0}; it will be overwritten".format(exc), file=sys.stderr)
+        earlier = []
+    merged = Journal(entries=earlier + ctx.journal.entries)
+    if merged.save(path):
+        ctx.journal.path = path
         print("")
         print(
-            "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
-                len(ctx.journal), path
+            "{0} change(s) recorded in {1} ({2} in total). Undo with: unlockctl restore".format(
+                len(ctx.journal), path, len(merged)
             )
         )
         return True
+    ctx.journal.error = merged.error
     print("", file=sys.stderr)
     print(
         "ERROR: the changes above were applied but the undo journal could not be written to {0}: {1}".format(

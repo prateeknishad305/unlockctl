@@ -82,10 +82,10 @@ class CliJournalTest(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_unlock_fails_loudly_when_the_journal_cannot_be_saved(self) -> None:
-        # the state directory exists, but state.json cannot be replaced
+        # the state directory exists, but the journal cannot be written (disk full, say)
         state = tempfile.mkdtemp()
-        os.mkdir(os.path.join(state, "state.json"))
-        code, out, err = self._run(state, "unlock", "--profile", "gaming")
+        with mock.patch("unlockctl.state.os.replace", side_effect=OSError("no space left")):
+            code, out, err = self._run(state, "unlock", "--profile", "gaming")
         self.assertEqual(code, cli.EXIT_ERROR)
         self.assertIn("undo journal could not be written", err)
         self.assertIn("NOT be able to undo", err)
@@ -110,6 +110,49 @@ class CliJournalTest(unittest.TestCase):
         self.assertIn("cannot read journal", err)
         self.assertNotIn("nothing to restore", out)
         self.assertTrue(os.path.exists(path))
+
+    def test_a_second_unlock_keeps_the_first_runs_undo_record(self) -> None:
+        state = tempfile.mkdtemp()
+        path = os.path.join(state, "state.json")
+        self._run(state, "unlock", "--profile", "balanced")
+        first = Journal.load(path).entries
+        self.assertTrue(first)
+
+        code, out, err = self._run(state, "unlock", "--profile", "gaming")
+        self.assertEqual(code, cli.EXIT_OK, out + err)
+        merged = Journal.load(path).entries
+        self.assertEqual(merged[: len(first)], first)
+        self.assertGreater(len(merged), len(first))
+
+    def test_restore_after_two_unlocks_returns_to_the_original_values(self) -> None:
+        state = tempfile.mkdtemp()
+        limit = os.path.join(self.root, "sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw")
+        governor = os.path.join(self.root, "sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+
+        def read(p: str) -> str:
+            with open(p) as fh:
+                return fh.read().strip()
+
+        before = (read(limit), read(governor))
+        self._run(state, "unlock", "--profile", "balanced")
+        self._run(state, "unlock", "--profile", "gaming")
+        self.assertNotEqual((read(limit), read(governor)), before)
+
+        code, out, err = self._run(state, "restore")
+        self.assertEqual(code, cli.EXIT_OK, out + err)
+        self.assertEqual((read(limit), read(governor)), before)
+        self.assertFalse(os.path.exists(os.path.join(state, "state.json")))
+
+    def test_a_damaged_old_journal_is_set_aside_not_lost(self) -> None:
+        state = tempfile.mkdtemp()
+        with open(os.path.join(state, "state.json"), "w") as fh:
+            fh.write("{broken")
+        code, out, err = self._run(state, "unlock", "--profile", "gaming")
+        self.assertEqual(code, cli.EXIT_OK, out + err)
+        self.assertIn("moved it to", err)
+        names = os.listdir(state)
+        self.assertTrue(any(n.startswith("state.json.damaged-") for n in names))
+        self.assertTrue(Journal.load(os.path.join(state, "state.json")).entries)
 
 
 if __name__ == "__main__":
