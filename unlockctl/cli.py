@@ -6,11 +6,12 @@ import argparse
 import json
 import os
 import sys
+import time
 from typing import List, Optional
 
-from . import __version__, cores, profiles, restore, smu, status, util
+from . import __version__, cores, platform, profiles, restore, smu, status, util
 from .context import Context
-from .state import Journal
+from .state import Journal, JournalError
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -36,7 +37,49 @@ def _make_context(args) -> Context:
         verbose=args.verbose,
         allow_msr_write=args.allow_msr_write,
         allow_smn_write=args.allow_smn_write,
+        platform_name=getattr(args, "platform", platform.AUTO),
     )
+
+
+def _save_journal(ctx: Context, args) -> bool:
+    """Save the undo journal. Say so loudly when that fails, because the changes are already applied."""
+    path = os.path.join(args.state_dir, "state.json")
+    # Earlier runs may not have been undone yet. Keep their entries, oldest first,
+    # because restore replays in reverse and must end at the original values.
+    try:
+        earlier = Journal.load(path).entries
+    except JournalError as exc:
+        backup = "{0}.damaged-{1}".format(path, int(time.time()))
+        try:
+            os.replace(path, backup)
+            print("WARNING: {0}; moved it to {1}".format(exc, backup), file=sys.stderr)
+        except OSError:
+            print("WARNING: {0}; it will be overwritten".format(exc), file=sys.stderr)
+        earlier = []
+    merged = Journal(entries=earlier + ctx.journal.entries)
+    if merged.save(path):
+        ctx.journal.path = path
+        print("")
+        print(
+            "{0} change(s) recorded in {1} ({2} in total). Undo with: unlockctl restore".format(
+                len(ctx.journal), path, len(merged)
+            )
+        )
+        return True
+    ctx.journal.error = merged.error
+    print("", file=sys.stderr)
+    print(
+        "ERROR: the changes above were applied but the undo journal could not be written to {0}: {1}".format(
+            path, ctx.journal.error or "unknown error"
+        ),
+        file=sys.stderr,
+    )
+    print(
+        "'unlockctl restore' will NOT be able to undo them. Save this record to undo them by hand:",
+        file=sys.stderr,
+    )
+    print(ctx.journal.to_json(), file=sys.stderr)
+    return False
 
 
 def _print_actions(ctx: Context) -> None:
@@ -63,7 +106,7 @@ def cmd_unlock(args) -> int:
         print("(dry run: nothing is written)")
 
     errors = 0
-    for name, step in profiles.steps_for(profile):
+    for name, step in profiles.steps_for(profile, ctx.platform.name):
         print("")
         print("[{0}]".format(name))
         before = len(ctx.actions)
@@ -110,27 +153,27 @@ def cmd_unlock(args) -> int:
         print("(dry run: no changes were written)")
         return EXIT_OK
 
+    saved = True
     if len(ctx.journal):
-        path = os.path.join(args.state_dir, "state.json")
-        if ctx.journal.save(path):
-            print("")
-            print(
-                "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
-                    len(ctx.journal), path
-                )
-            )
+        saved = _save_journal(ctx, args)
 
     if errors:
         print("")
         print("{0} step(s) reported an error.".format(errors))
-        return EXIT_PARTIAL
-    return EXIT_OK
+    if not saved:
+        return EXIT_ERROR
+    return EXIT_PARTIAL if errors else EXIT_OK
 
 
 def cmd_restore(args) -> int:
     ctx = _make_context(args)
     path = args.journal or os.path.join(args.state_dir, "state.json")
-    journal = Journal.load(path)
+    try:
+        journal = Journal.load(path)
+    except JournalError as exc:
+        print("ERROR: {0}".format(exc), file=sys.stderr)
+        print("The file was left untouched so it can be inspected or repaired.", file=sys.stderr)
+        return EXIT_ERROR
     if not len(journal):
         print("nothing to restore: {0} is empty or missing".format(path))
         return EXIT_OK
@@ -177,6 +220,11 @@ def cmd_cores(args) -> int:
 
     if command == "enable-offline":
         cores.enable_offline(ctx)
+    elif command == "recover":
+        register = int(args.mask_reg, 0) if getattr(args, "mask_reg", None) else None
+        result = cores.recover(ctx, register=register, force=getattr(args, "force", False))
+        print("")
+        print("recovery: {0}".format(cores.render_recovery(result)))
     elif command == "unlock-smn":
         register = int(args.mask_reg, 0)
         print("the core mask is read from SMN 0x{0:X}".format(register))
@@ -193,22 +241,17 @@ def cmd_cores(args) -> int:
         print("(dry run: no changes were written)")
         return EXIT_OK
 
+    saved = True
     if len(ctx.journal):
-        path = os.path.join(args.state_dir, "state.json")
-        if ctx.journal.save(path):
-            print("")
-            print(
-                "{0} change(s) recorded in {1}. Undo with: unlockctl restore".format(
-                    len(ctx.journal), path
-                )
-            )
+        saved = _save_journal(ctx, args)
 
     errors = sum(1 for action in ctx.actions if action["status"] == "error")
     if errors:
         print("")
         print("{0} step(s) reported an error.".format(errors))
-        return EXIT_PARTIAL
-    return EXIT_OK
+    if not saved:
+        return EXIT_ERROR
+    return EXIT_PARTIAL if errors else EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -227,6 +270,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="show what would change, change nothing"
     )
     parser.add_argument("--verbose", "-v", action="store_true", help="extra detail")
+    parser.add_argument(
+        "--platform",
+        choices=list(platform.NAMES),
+        default=platform.AUTO,
+        help="which platform to work as: auto, linux or windows",
+    )
     parser.add_argument(
         "--allow-msr-write",
         action="store_true",
@@ -278,6 +327,20 @@ def build_parser() -> argparse.ArgumentParser:
     cores_sub.add_parser(
         "enable-offline", help="bring CPUs that were taken offline back online"
     ).set_defaults(func=cmd_cores)
+    recover_parser = cores_sub.add_parser(
+        "recover",
+        help="try every core restoration this machine supports",
+    )
+    recover_parser.add_argument(
+        "--mask-reg",
+        help="SMN address of the core presence mask, for example 0x5A870",
+    )
+    recover_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="write the mask even when it does not match the visible core count",
+    )
+    recover_parser.set_defaults(func=cmd_cores)
     smn_parser = cores_sub.add_parser(
         "unlock-smn", help="ask the SMU to release cores hidden behind a mask"
     )
@@ -305,7 +368,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.print_help()
         return EXIT_OK
     if args.command in ("unlock", "restore") or (
-        args.command == "cores" and getattr(args, "cores_command", None) == "enable-offline"
+        args.command == "cores"
+        and getattr(args, "cores_command", None) in ("enable-offline", "recover")
     ):
         try:
             os.makedirs(args.state_dir, exist_ok=True)

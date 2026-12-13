@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Tuple
 from .context import Context
 
 RYZENADJ_NAMES = ("ryzenadj", "ryzenadj_linux")
+RYZENADJ_WINDOWS_NAMES = ("ryzenadj.exe", "ryzenadj")
 
 # The parameters RyzenAdj prints that can be written back, with the unit
 # the command line expects.
@@ -84,8 +85,13 @@ _ROW = re.compile(r"^\|(?P<cells>.+)\|\s*$")
 
 
 def find_ryzenadj(ctx: Context) -> Optional[str]:
-    """Locate the ryzenadj binary."""
-    for name in RYZENADJ_NAMES:
+    """Locate the ryzenadj binary.
+
+    RyzenAdj ships a ryzenadj.exe for Windows, and it takes the same
+    options, so the SMU path works on both platforms.
+    """
+    names = RYZENADJ_WINDOWS_NAMES if ctx.is_windows else RYZENADJ_NAMES
+    for name in names:
         found = _which(ctx, name)
         if found:
             return found
@@ -93,6 +99,12 @@ def find_ryzenadj(ctx: Context) -> Optional[str]:
 
 
 def _which(ctx: Context, name: str) -> Optional[str]:
+    if ctx.is_windows:
+        rc, out, _ = ctx.run(["where", name])
+        if rc == 0 and out.strip():
+            return out.strip().splitlines()[0]
+        return None
+
     for directory in ("/usr/local/bin", "/usr/bin", "/bin", "/opt/ryzenadj"):
         path = "{0}/{1}".format(directory, name)
         rc, _, _ = ctx.run(["test", "-x", path])

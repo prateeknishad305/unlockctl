@@ -39,7 +39,7 @@ are reached through the SMU, not through an MSR.
 
 ## What unlockctl does about it
 
-`unlockctl unlock --profile ryzen-mobile› raises the long term limit up
+`unlockctl unlock --profile ryzen-mobile` raises the long term limit up
 to the burst limit the firmware already allows. It never asks for more
 than the vendor already permits for short bursts, so the power envelope
 stays inside what the machine was designed for.
@@ -64,7 +64,7 @@ cd RyzenAdj && rm -r win32
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 make -C build -j"$(nproc)"
 sudo cp -v build/ryzenadj /usr/local/bin/
-›››
+```
 
 Then:
 
@@ -72,14 +72,14 @@ Then:
 sudo unlockctl status
 sudo unlockctl unlock --profile ryzen-mobile --dry-run
 sudo unlockctl unlock --profile ryzen-mobile
-›››
+```
 
 If the ryzen_smu module is not loaded, RyzenAdj falls back to /dev/mem,
 which many kernels restrict. The status output says which one is in use.
 
 ## Reading the numbers
 
-`unlockctl status› prints the whole ladder on an AMD machine:
+`unlockctl status` prints the whole ladder on an AMD machine:
 
 ```
     SMU         : Mendocino family, ryzenadj v0.18.0
@@ -91,7 +91,7 @@ which many kernels restrict. The status output says which one is in use.
     Tctl limit          : 94 C
     note          : the long term limit is 15.00 W below the burst limit,
                    so the chip drops back after a second
-›››
+```
 
 Watch the TDC and EDC lines as well. They are current limits, and if one
 of them is below what the raised power limit needs, the current limit
@@ -100,7 +100,7 @@ Raise those too, with:
 
 ```sh
 sudo unlockctl unlock --profile ryzen-mobile --tdc-amps 40 --edc-amps 50
-›››
+```
 
 ## The graphics side
 
@@ -111,7 +111,7 @@ unlucky reasons:
   unlockctl raises it to the maximum the driver reports.
 * The SMU can cap the graphics clock separately from the CPU. The
   maximum the hardware supports is 1900 MHz; set it with
-  `--gfxclk-mhz 1900›.
+  `--gfxclk-mhz 1900`.
 * The frame buffer carve-out in the BIOS matters. If UMA is pinned to
   16 MB instead of auto, the iGPU runs out of memory. That one is a BIOS
   setting and unlockctl cannot reach it.

@@ -137,6 +137,35 @@ def _restore_smn_core_mask(ctx: Context, entry: dict) -> bool:
     return True
 
 
+def _restore_powercfg(ctx: Context, entry: dict) -> bool:
+    """Put a processor power plan setting back the way it was."""
+    from . import windows
+
+    alias = entry.get("alias")
+    old = entry.get("old")
+    if alias is None or old is None:
+        return False
+    if ctx.dry_run:
+        ctx.note("would restore {0} = {1}".format(alias, old))
+        return True
+    rc, out, err = ctx.run(
+        [
+            windows.POWERCFG,
+            "/setacvalueindex",
+            windows.SCHEME_CURRENT,
+            windows.SUB_PROCESSOR,
+            str(alias),
+            str(old),
+        ]
+    )
+    if rc != 0:
+        ctx.error("powercfg: restoring {0} failed: {1}".format(alias, (err or out).strip()))
+        return False
+    ctx.run([windows.POWERCFG, "/setactive", windows.SCHEME_CURRENT])
+    ctx.changed("powercfg: {0} restored to {1}".format(alias, old))
+    return True
+
+
 HANDLERS = {
     "file": _restore_file,
     "msr": _restore_msr,
@@ -145,6 +174,7 @@ HANDLERS = {
     "amdgpu_od": _restore_amdgpu_od,
     "smu": _restore_smu,
     "smn_core_mask": _restore_smn_core_mask,
+    "powercfg": _restore_powercfg,
 }
 
 

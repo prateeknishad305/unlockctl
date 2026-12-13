@@ -52,6 +52,8 @@ def make_ctx(
     dry_run: bool = False,
     allow_msr: bool = False,
     allow_smn: bool = False,
+    platform_name: str = "linux",
+    probe=None,
 ) -> Context:
     return Context(
         root=root,
@@ -59,6 +61,8 @@ def make_ctx(
         runner=runner,
         allow_msr_write=allow_msr,
         allow_smn_write=allow_smn,
+        platform_name=platform_name,
+        probe=probe,
     )
 
 

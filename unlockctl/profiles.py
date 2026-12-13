@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Tuple
 
-from . import amdgpu, amd, cpufreq, intel, nvidia, smu, util
+from . import amdgpu, amd, cores, cpufreq, intel, nvidia, platform, smu, util, windows
 from .context import Context
 
 
@@ -100,13 +100,69 @@ def _amdgpu_overdrive(ctx: Context) -> bool:
     return amdgpu.set_overdrive(ctx)
 
 
+def _core_recovery(ctx: Context) -> bool:
+    """Bring back the cores the kernel or the operating system took away.
+
+    A CPU that was parked or taken offline is a core the machine does
+    not use, whatever the power limits say. Every profile that aims at
+    performance recovers them.
+    """
+    result = cores.recover(ctx)
+    return bool(result.get("changed"))
+
+
+def _windows_cpu_power(ctx: Context) -> bool:
+    """The Windows answer to the governor, the EPP and the boost switch.
+
+    On Windows all three live in the power plan.
+    """
+    return windows.unlock_cpu(ctx)
+
+
+def _windows_core_recovery(ctx: Context) -> bool:
+    """Wake the cores the operating system parked."""
+    return cores.unpark_cores(ctx)
+
+
+# What the Windows power plan and the shared backends can do. The MSR
+# and SMN paths do not exist on Windows, so they are simply not in
+# these lists.
+WINDOWS_PROFILES: Dict[str, List[Tuple[str, Callable[[Context], bool]]]] = {
+    "gaming": [
+        ("cpu-power-plan", _windows_cpu_power),
+        ("core-recovery", _windows_core_recovery),
+        ("nvidia-caps", _nvidia_caps),
+        ("smu-power-limits", _smu_limits),
+    ],
+    "balanced": [
+        ("cpu-power-plan", _windows_cpu_power),
+        ("nvidia-caps", _nvidia_caps),
+        ("smu-power-limits", _smu_limits),
+    ],
+    "ryzen-mobile": [
+        ("cpu-power-plan", _windows_cpu_power),
+        ("core-recovery", _windows_core_recovery),
+        ("smu-power-limits", _smu_limits),
+        ("nvidia-caps", _nvidia_caps),
+    ],
+    "max": [
+        ("cpu-power-plan", _windows_cpu_power),
+        ("core-recovery", _windows_core_recovery),
+        ("nvidia-caps", _nvidia_caps),
+        ("smu-power-limits", _smu_limits),
+    ],
+}
+
+
 PROFILES: Dict[str, Dict[str, object]] = {
     "gaming": {
         "description": "Gaming: full GPU power, unlocked CPU boost, no stale clock locks.",
         "needs_msr": False,
         "steps": [
             ("cpu-governor", _cpu_boost_settings),
+            ("core-recovery", _core_recovery),
             ("cpu-power-limits", _cpu_burst),
+            ("smu-power-limits", _smu_limits),
             ("nvidia-caps", _nvidia_caps),
             ("amdgpu-caps", _amdgpu_caps),
         ],
@@ -116,6 +172,7 @@ PROFILES: Dict[str, Dict[str, object]] = {
         "needs_msr": False,
         "steps": [
             ("cpu-governor", _cpu_boost_settings),
+            ("core-recovery", _core_recovery),
             ("nvidia-caps", _nvidia_caps),
             ("amdgpu-caps", _amdgpu_caps),
         ],
@@ -129,6 +186,7 @@ PROFILES: Dict[str, Dict[str, object]] = {
         "needs_msr": False,
         "steps": [
             ("cpu-governor", _cpu_boost_settings),
+            ("core-recovery", _core_recovery),
             ("amd-cpb", _amd_cpb),
             ("smu-power-limits", _smu_limits),
             ("amdgpu-caps", _amdgpu_caps),
@@ -139,6 +197,7 @@ PROFILES: Dict[str, Dict[str, object]] = {
         "needs_msr": True,
         "steps": [
             ("cpu-governor", _cpu_boost_settings),
+            ("core-recovery", _core_recovery),
             ("cpu-power-limits", _cpu_burst),
             ("intel-turbo", _intel_turbo),
             ("amd-cpb", _amd_cpb),
@@ -152,7 +211,21 @@ PROFILES: Dict[str, Dict[str, object]] = {
 }
 
 
-def steps_for(profile: str) -> List[Tuple[str, Callable[[Context], bool]]]:
+def steps_for(
+    profile: str, platform_name: str = platform.LINUX
+) -> List[Tuple[str, Callable[[Context], bool]]]:
+    """The steps of a profile, for the platform the tool runs on.
+
+    The Linux and the Windows profiles are not the same list. Windows
+    has no cpufreq, no powercap and no MSR, so the CPU work happens
+    through the power plan instead.
+    """
+    if platform_name == platform.WINDOWS:
+        steps = WINDOWS_PROFILES.get(profile)
+        if steps is None:
+            raise KeyError(profile)
+        return list(steps)
+
     entry = PROFILES.get(profile)
     if entry is None:
         raise KeyError(profile)
